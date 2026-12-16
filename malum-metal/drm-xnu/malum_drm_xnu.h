@@ -23,6 +23,17 @@ void malum_drm_close(int fd);
 void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset);
 int malum_drm_munmap(void *addr, size_t length);
 
+/* Job counters since the last call (then reset): CL/TFU/CSD jobs, BOs referenced, BO cache syncs issued,
+ * kernel-reported GPU time, time in the kernel call, and time in cache maintenance around it. */
+struct malum_drm_stats {
+    uint32_t jobs[3];
+    uint32_t bos, synced;
+    uint64_t gpu_us, call_us, sync_us;
+};
+void malum_drm_take_stats(struct malum_drm_stats *out);
+/* Jobs submitted since the device was opened. */
+uint64_t malum_drm_jobs_total(void);
+
 /* libdrm API (subset). Same signatures as xf86drm.h. */
 int drmIoctl(int fd, unsigned long request, void *arg);
 

@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <IOKit/IOKitLib.h>
@@ -65,6 +66,7 @@ struct bo {
     uint32_t size;
     void *map;
     size_t map_len;
+    int synced; /* cleaned once since creation */
 };
 
 static struct {
@@ -120,6 +122,14 @@ static int fail(int e) {
     errno = e;
     return -1;
 }
+
+/* CPU cache mode of mapped BOs, as IOKit map options: 0x300 kIOMapCopybackCache (Normal cacheable) or 0x400
+ * kIOMapWriteCombineCache (Normal non-cacheable). V3D does not snoop the CPU caches, and Mesa reads back what the GPU wrote
+ * without any cache maintenance, so a cacheable mapping returns stale lines (a triangle that is missing or half there);
+ * the default is Device memory, which faults on Mesa's unaligned NEON stores. */
+#ifndef MALUM_BO_CACHE
+#define MALUM_BO_CACHE 0x400u
+#endif
 
 int malum_drm_open(void) {
     pthread_mutex_lock(&g.lock);
@@ -195,14 +205,6 @@ void malum_drm_close(int fd) {
 }
 
 /* MMAP_BO hands out offset = handle << 16; malum_drm_mmap() turns it back into a handle. */
-/* CPU cache mode of mapped BOs, as IOKit map options: 0x300 kIOMapCopybackCache (Normal cacheable) or 0x400
- * kIOMapWriteCombineCache (Normal non-cacheable). V3D does not snoop the CPU caches, and Mesa reads back what the GPU wrote
- * without any cache maintenance, so a cacheable mapping returns stale lines (a triangle that is missing or half there);
- * the default is Device memory, which faults on Mesa's unaligned NEON stores. */
-#ifndef MALUM_BO_CACHE
-#define MALUM_BO_CACHE 0x400u
-#endif
-
 void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset) {
     (void)addr;
     (void)prot;
@@ -283,23 +285,58 @@ static int get_param(struct drm_v3d_get_param *p) {
     }
 }
 
-/* BO memory is CPU-cacheable here (Linux maps v3d BOs write-combined) and V3D is not coherent with the
- * ARM caches, so every BO a job references is cleaned + invalidated before the job (CPU writes reach
- * RAM) and after it (CPU reads see GPU writes). Mesa lists those BOs in bo_handles, as Linux requires. */
+/* V3D is not coherent with the ARM caches. Every BO a job references is cleaned + invalidated before the job
+ * (CPU writes reach RAM) and after it (CPU reads see GPU writes); Mesa lists those BOs in bo_handles, as Linux
+ * requires. With write-combined mappings the CPU holds no cached copies, so each BO is cleaned once instead,
+ * for lines the kernel left when it cleared it, and a barrier drains pending writes before each job. */
+static const int sync_once = MALUM_BO_CACHE == 0x400u;
+static struct malum_drm_stats stats;
+
 static void sync_bos(const uint32_t *handles, uint32_t count) {
+    if (sync_once) __asm__ volatile("dsb sy" ::: "memory");
     for (uint32_t i = 0; i < count; i++) {
         if (!handles[i]) continue;
+        if (sync_once) {
+            pthread_mutex_lock(&g.lock);
+            struct bo *b = bo_find(handles[i], 0);
+            int skip = b && b->synced;
+            if (b) b->synced = 1;
+            pthread_mutex_unlock(&g.lock);
+            if (skip) continue;
+        }
         uint64_t h = handles[i];
         IOConnectCallScalarMethod(g.conn, kSelCacheSync, &h, 1, NULL, NULL);
+        stats.synced++;
     }
+}
+
+static uint64_t jobs_total;
+
+uint64_t malum_drm_jobs_total(void) {
+    return __atomic_load_n(&jobs_total, __ATOMIC_RELAXED);
+}
+
+void malum_drm_take_stats(struct malum_drm_stats *out) {
+    *out = stats;
+    memset(&stats, 0, sizeof(stats));
 }
 
 static int submit(uint32_t sel, const void *req, size_t req_len, const uint32_t *bos, uint32_t bo_count) {
     uint64_t elapsed = 0;
     uint32_t n_out = 1;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     sync_bos(bos, bo_count);
+    uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     kern_return_t kr = IOConnectCallMethod(g.conn, sel, NULL, 0, req, req_len, &elapsed, &n_out, NULL, NULL);
+    uint64_t t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     sync_bos(bos, bo_count);
+    uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    stats.jobs[sel == kSelSubmitCl ? 0 : sel == kSelSubmitTfu ? 1 : 2]++;
+    __atomic_add_fetch(&jobs_total, 1, __ATOMIC_RELAXED);
+    stats.bos += bo_count;
+    stats.gpu_us += elapsed;
+    stats.call_us += (t2 - t1) / 1000;
+    stats.sync_us += (t1 - t0 + t3 - t2) / 1000;
     return kr == KERN_SUCCESS ? 0 : fail(EIO);
 }
 
