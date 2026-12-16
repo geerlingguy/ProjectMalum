@@ -1588,6 +1588,7 @@ int main(int argc, char **argv) {
     if (!shm_map) perror(MG_SHM ", payloads stay on the FIFO");
     if (sfd >= 0) close(sfd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
+    rwa_draw_wait(0); /* finish() waits once at present, texture writes and releases instead */
     if (start_pipeline_worker()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
