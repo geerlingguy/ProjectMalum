@@ -224,6 +224,12 @@ uint64_t g_compose_us = 0u;
 uint64_t g_window_start_us = 0u;
 uint32_t g_window_swaps = 0u;
 uint32_t g_window_full = 0u;
+/* Last layer 0 composed, by surface and lock seed: an unchanged one is not recomposed, but at least every
+ * kMaxSkips swaps in case a writer doesn't bump the seed. */
+const void *g_comp_surf = nullptr;
+uint32_t g_comp_seed = 0u;
+uint32_t g_skips = 0u;
+inline constexpr uint32_t kMaxSkips = 60u;
 bool g_logged_fourcc = false;
 
 /* ------------------------------------------------------------ drawing */
@@ -575,7 +581,13 @@ void program_swap(void *self, void *req) noexcept {
     if (updates & 1u) {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
-            full = true;
+            const uint32_t seed = kpi_IOSurface_getLockSeed(s);
+            full = s != g_comp_surf || seed != g_comp_seed || ++g_skips > kMaxSkips;
+            if (full) {
+                g_comp_surf = s;
+                g_comp_seed = seed;
+                g_skips = 0u;
+            }
         }
     }
     if (updates & 2u) {

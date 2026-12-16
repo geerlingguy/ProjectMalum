@@ -1994,7 +1994,12 @@ static RavynV3DMTLTexture *malum_tex_root(RavynV3DMTLTexture *t) {
 }
 
 static void malum_tex_wrote(RavynV3DMTLTexture *t) {
-    if (t) ++malum_tex_root(t)->_writeGen;
+    if (!t) return;
+    RavynV3DMTLTexture *r = malum_tex_root(t);
+    ++r->_writeGen;
+    /* A write lock bumps the surface's seed, which the display driver checks before recomposing layer 0. */
+    if (r->_iosurface && IOSurfaceLock(r->_iosurface, 0u, NULL) == KERN_SUCCESS)
+        IOSurfaceUnlock(r->_iosurface, 0u, NULL);
 }
 
 /* Upload token from the write generation, for any size. Returns 0 for buffer-backed textures: they are written through the
