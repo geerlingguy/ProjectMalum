@@ -26,6 +26,21 @@
 #define MG_FB_ROWS 2304u
 #define MG_FB_SIZE ((size_t)MG_FB_STRIDE * MG_FB_ROWS)
 #define MG_MAGIC 0x4d475055u /* 'MGPU' */
+/* Payload ring, when MG_CAP_SHM was accepted. A request whose mg_hdr.type has MG_SHM_BIT set is followed on MG_REQ by
+ * only a uint64_t ring position; its mg_hdr.len payload bytes are at MG_SHM_DATA_OFF + pos % MG_SHM_DATA, contiguous and
+ * 64-byte aligned. The daemon stores the position just past a payload in mg_shm_ctl.done once it has finished with it,
+ * and the client reuses ring space only below that. Both start from 0 at MG_HELLO. */
+#define MG_SHM "/private/tmp/malum-gpu.shm"
+#define MG_SHM_DATA (96u << 20)
+#define MG_SHM_DATA_OFF 4096u
+#define MG_SHM_SIZE ((size_t)MG_SHM_DATA_OFF + MG_SHM_DATA)
+#define MG_SHM_MIN 512u /* smaller payloads stay on the FIFO; client-side only, the daemon takes any size */
+#define MG_SHM_BIT 0x80000000u
+#define MG_SHM_ALIGN(n) (((uint64_t)(n) + 63u) & ~(uint64_t)63u)
+
+struct mg_shm_ctl {
+    uint64_t done; /* written by the daemon only */
+};
 
 enum {
     MG_HELLO = 1, /* empty for legacy clients or uint32_t feature mask; accepted bits in mg_reply.draws */
@@ -40,6 +55,7 @@ enum {
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
 #define MG_CAP_TEX_VIEW (1u << 1)
+#define MG_CAP_SHM (1u << 2)
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;

@@ -1238,6 +1238,7 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
 }
 
 static uint8_t *fb_map;
+static uint8_t *shm_map; /* MG_SHM; NULL leaves MG_CAP_SHM off */
 static unsigned char *rb_buf;
 static size_t rb_cap;
 
@@ -1375,10 +1376,12 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= (MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW);
-        printf("client hello (texture release %s, texture view %s)\n",
+        client_caps &= (MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW | (shm_map ? MG_CAP_SHM : 0));
+        if (shm_map) __atomic_store_n(&((struct mg_shm_ctl *)shm_map)->done, 0, __ATOMIC_RELEASE);
+        printf("client hello (texture release %s, texture view %s, payload ring %s)\n",
                (client_caps & MG_CAP_TEX_RELEASE) ? "enabled" : "disabled",
-               (client_caps & MG_CAP_TEX_VIEW) ? "enabled" : "disabled");
+               (client_caps & MG_CAP_TEX_VIEW) ? "enabled" : "disabled",
+               (client_caps & MG_CAP_SHM) ? "enabled" : "disabled");
         memset(rep, 0, sizeof *rep);
         rep->draws = client_caps;
         reply = 1;
@@ -1453,18 +1456,34 @@ static int serve(int rfd, int fd, int keeper) {
             printf("bad request header (magic %08x len %u)\n", h.magic, h.len);
             return 1;
         }
-        if (h.len > cap) {
+        uint8_t *payload = NULL;
+        uint64_t ring_end = 0;
+        if (h.type & MG_SHM_BIT) {
+            uint64_t pos;
+            if (!(client_caps & MG_CAP_SHM) || read_full(rfd, &pos, sizeof pos)) return 1;
+            if (pos % 64 || h.len > MG_SHM_DATA || pos % MG_SHM_DATA + h.len > MG_SHM_DATA) {
+                printf("bad ring payload (pos %llu len %u)\n", (unsigned long long)pos, h.len);
+                return 1;
+            }
+            h.type &= ~MG_SHM_BIT;
+            payload = shm_map + MG_SHM_DATA_OFF + pos % MG_SHM_DATA;
+            ring_end = pos + MG_SHM_ALIGN(h.len);
+        }
+        if (!payload && h.len > cap) {
             free(buf);
             buf = malloc(h.len);
             cap = buf ? h.len : 0;
             if (!buf) return 1;
         }
-        if (h.len && read_full(rfd, buf, h.len)) return 0;
+        if (!payload) {
+            if (h.len && read_full(rfd, buf, h.len)) return 0;
+            payload = buf;
+        }
         struct mg_reply rep;
         int reply;
         if (h.type == MG_HELLO) {
             /* Answer without waiting on compilation. Discard old GPU resources before the next command. */
-            reply = dispatch(&h, buf, &rep);
+            reply = dispatch(&h, payload, &rep);
             reset_pending = 1;
         } else {
             if (reset_pending) {
@@ -1474,9 +1493,11 @@ static int serve(int rfd, int fd, int keeper) {
                 reset_pending = 0;
             }
             if (h.type != MG_DRAW) pipe_enter();
-            reply = dispatch(&h, buf, &rep);
+            reply = dispatch(&h, payload, &rep);
             if (h.type != MG_DRAW) pipe_leave();
         }
+        /* dispatch copies everything it keeps, so the client may reuse the ring space now */
+        if (ring_end) __atomic_store_n(&((struct mg_shm_ctl *)shm_map)->done, ring_end, __ATOMIC_RELEASE);
         if (reply < 0) return 1;
         if (reply) {
             struct mg_hdr rh = {MG_MAGIC, MG_REPLY, sizeof rep, h.seq};
@@ -1558,6 +1579,14 @@ int main(int argc, char **argv) {
     }
 
     close(ffd);
+    int sfd = open(MG_SHM, O_RDWR | O_CREAT, 0666);
+    if (sfd >= 0 && ftruncate(sfd, MG_SHM_SIZE) == 0) {
+        fchmod(sfd, 0666);
+        shm_map = mmap(NULL, MG_SHM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+        if (shm_map == MAP_FAILED) shm_map = NULL;
+    }
+    if (!shm_map) perror(MG_SHM ", payloads stay on the FIFO");
+    if (sfd >= 0) close(sfd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
     if (start_pipeline_worker()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
