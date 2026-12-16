@@ -32,6 +32,34 @@ See [AIR tools and licensing](air/README.md) for the source. When both ends nego
 texture releases, the daemon keeps offscreen render targets across presents until their Metal
 textures are released. Older peers use the original wire behavior.
 
+### Daemon test loop on a Mac
+
+`malum_gpud` runs from `/usr/local/libexec` without being in the TrustCache, so a daemon change needs no
+reboot: `rwa/push_gpud_mac.sh` builds it on a Mac, copies it to the Pi's running macOS and restarts
+`local.malum.gpud`, keeping the day's first replaced daemon as `malum_gpud-backup-YYYYMMDD`. (The
+WindowServer plug-in is different: library validation only loads it from the TrustCache, so plug-in
+changes still go through `malum_pack.py` and a reboot.)
+
+One-time setup, with the Mesa and AIR trees copied from a Pi OS build machine that already has them:
+
+```bash
+brew install bash llvm lld meson ninja pkg-config bison flex
+python3 -m pip install --user --break-system-packages mako pyyaml packaging
+mkdir -p ~/malum-gpu/mesa ~/malum-gpu/air-src
+rsync -a --exclude .git <pi-os-host>:malum-gpu/mesa/src/ ~/malum-gpu/mesa/src/
+rsync -a <pi-os-host>:malum-gpu/air/src/src/compiler/air/ ~/malum-gpu/air-src/
+PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH" \
+  MESA_SRC=~/malum-gpu/mesa/src MACOS_SDK="$(xcrun --show-sdk-path)" WORK=~/malum-gpu/mesa \
+  "$(brew --prefix)/bin/bash" drm-xnu/build_mesa_macos.sh
+```
+
+Then, for each daemon change:
+
+```bash
+MALUM_HOST=root@<pi-macos-address> AIR_SRC=~/malum-gpu/air-src WORK=~/malum-gpu/mesa \
+  "$(brew --prefix)/bin/bash" rwa/push_gpud_mac.sh
+```
+
 ## Hardware Pipeline Features
 
 - **Real Hardware 3D:** Perspective-correct bilinear texturing, per-pixel Blinn-Phong specular lighting, hardware 32-bit float Z-buffer (`EARLY_Z_DIRECTION_LT_LE`), hardware backface culling, and hardware alpha blending.
