@@ -30,6 +30,16 @@ ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART r
 XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
+# Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
+# flood the serial console with AppleVPKeyStore failures (no device keybag).
+IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
+                "com.apple.dasd")
+# The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
+# extensions time out without a user keybag, so it only ever shows the fallback still.
+IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
+               "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd", "com.apple.imagent",
+               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
+               "com.apple.wallpaper.agent")
 
 
 def run(*cmd: str) -> str:
@@ -140,9 +150,15 @@ def root_file(path: Path, content: bytes, mode: int = 0o644) -> None:
 
 def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface | None,
                    hostname: str | None = None, timezone: str | None = None) -> None:
-    disabled_path = data / "private/var/db/com.apple.xpc.launchd/disabled.plist"
+    launchd_db = data / "private/var/db/com.apple.xpc.launchd"
+    disabled_path = launchd_db / "disabled.plist"
     disabled = plistlib.loads(disabled_path.read_bytes()) if disabled_path.exists() else {}
     disabled.update(DISABLED_SERVICES)
+    disabled.update(dict.fromkeys(IDLE_DAEMONS, True))
+    user_path = launchd_db / "disabled.501.plist"
+    user_disabled = plistlib.loads(user_path.read_bytes()) if user_path.exists() else {}
+    user_disabled.update(dict.fromkeys(IDLE_AGENTS, True))
+    root_file(user_path, plistlib.dumps(user_disabled))
     if ssh_key:
         disabled["com.openssh.sshd"] = False
         ssh_dir = data / "private/var/root/.ssh"

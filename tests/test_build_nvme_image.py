@@ -26,13 +26,14 @@ class TestProvisionData(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def disabled(self) -> dict:
-        return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd/disabled.plist").read_bytes())
+    def disabled(self, name: str = "disabled.plist") -> dict:
+        return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd" / name).read_bytes())
 
     def test_ssh_and_static_ip(self) -> None:
         bni.provision_data(self.data, KEY, ipaddress.IPv4Interface("10.0.2.250/24"), "malum", "America/Chicago")
         self.assertEqual(self.disabled(), {"com.apple.WindowServer": True, "com.apple.DumpPanic": True,
-                                           "com.openssh.sshd": False})
+                                           **dict.fromkeys(bni.IDLE_DAEMONS, True), "com.openssh.sshd": False})
+        self.assertEqual(self.disabled("disabled.501.plist"), dict.fromkeys(bni.IDLE_AGENTS, True))
         keys = self.data / "private/var/root/.ssh/authorized_keys"
         self.assertEqual(keys.read_text(), KEY + "\n")
         self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
@@ -54,7 +55,7 @@ class TestProvisionData(unittest.TestCase):
         path.write_bytes(plistlib.dumps({"com.apple.ftpd": True}))
         bni.provision_data(self.data, None, None)
         self.assertEqual(self.disabled(), {"com.apple.ftpd": True, "com.apple.WindowServer": True,
-                                           "com.apple.DumpPanic": True})
+                                           "com.apple.DumpPanic": True, **dict.fromkeys(bni.IDLE_DAEMONS, True)})
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual([f.name for f in (self.data / "Library/LaunchDaemons").iterdir()],
                          ["local.malum.netsetup.plist"])
