@@ -18,15 +18,27 @@
 #define UART_BASE MALUM_UART_BASE
 #define GICD_BASE 0x107fff9000ULL
 #define GICC_BASE 0x107fffa000ULL
+#elif defined(TARGET_ALTRA)
+#include "malum_handoff.h"
+static struct malum_handoff g_handoff; /* copied from x0 by el2_main() */
+#define UART_BASE g_handoff.uart_pa
 #else
 #define UART_BASE 0x09000000ULL
 #endif
 
+#ifdef TARGET_ALTRA
+#define KERNEL_ENTRY_PA g_handoff.kernel_entry_pa
+#define BOOT_ARGS_PA    g_handoff.boot_args_pa
+/* XNU identifies CPUs and GIC redistributors by MPIDR_EL1[15:0], which is not unique on Altra
+ * (cores differ in Aff2), so only the boot CPU can run until that is patched. */
+#define MAX_CPUS        1
+#else
 #define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
 #define BOOT_ARGS_PA    0x48280000ULL
 #define RAMDISK_PA 0x48400000ULL       /* malum_pack.py RD_PA */
 #define RAMDISK_STAGE_PA 0x08000000ULL /* malum_pack.py INITRD_STAGE_PA */
 #define MAX_CPUS        4
+#endif
 
 #define HCR_IMO   (1ULL << 4)
 #define HCR_VI    (1ULL << 7)
@@ -461,7 +473,45 @@ void el2_secondary_main(uint64_t cpu_id) {
     enter_el1_kernel(entry, ctx);
 }
 
+#ifdef TARGET_ALTRA
+static void el2_print_reg(const char *name, uint64_t v) {
+    uart_puts("[ALTRA-EL2] ");
+    uart_puts(name);
+    uart_puts("=");
+    uart_hex(v);
+    uart_puts("\n");
+}
+
+static void el2_banner(void) {
+    uint64_t el = 0, mpidr = 0, midr = 0, mmfr0 = 0, pfr0 = 0, cntfrq = 0, hcr = 0, sctlr = 0;
+    __asm__ volatile("mrs %0, currentel" : "=r"(el));
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
+    __asm__ volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(mmfr0));
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(cntfrq));
+    __asm__ volatile("mrs %0, hcr_el2" : "=r"(hcr));
+    __asm__ volatile("mrs %0, sctlr_el2" : "=r"(sctlr));
+    uart_puts("\n[ALTRA-EL2] Malum EL2 stub online\n");
+    el2_print_reg("CurrentEL", el >> 2);
+    el2_print_reg("MPIDR_EL1", mpidr);
+    el2_print_reg("MIDR_EL1", midr);
+    el2_print_reg("ID_AA64MMFR0_EL1", mmfr0);
+    el2_print_reg("ID_AA64PFR0_EL1", pfr0);
+    el2_print_reg("CNTFRQ_EL0", cntfrq);
+    el2_print_reg("HCR_EL2", hcr);
+    el2_print_reg("SCTLR_EL2", sctlr);
+}
+
+void el2_main(const struct malum_handoff *handoff) {
+    /* Without a valid handoff there is no UART address to report through. */
+    if (handoff->magic != MALUM_HANDOFF_MAGIC || handoff->version != MALUM_FORMAT_VERSION) {
+        for (;;) __asm__ volatile("wfe");
+    }
+    g_handoff = *handoff;
+#else
 void el2_main(void) {
+#endif
     for (int i = 0; i < MAX_CPUS; ++i) {
         g_cpu_entry[i]    = 0ULL;
         g_cpu_ctx[i]      = 0ULL;
@@ -477,6 +527,9 @@ void el2_main(void) {
     g_t1_logs = 0u;
     g_unhandled_el0_logs = 0u;
 
+#ifdef TARGET_ALTRA
+    el2_banner();
+#else
     uart_puts("\n============================================================\n");
     uart_puts("[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!\n");
     uart_puts("[PI5-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2\n");
@@ -488,16 +541,23 @@ void el2_main(void) {
     uart_puts("[PI5-M27-EL2] MIDR="); uart_hex(midr);
     uart_puts(" MMFR0="); uart_hex(mmfr0);
     uart_puts(" CNTFRQ="); uart_hex(cntfrq); uart_puts("\n");
+#endif
 
     el2_setup_cpu(0);
 #ifdef MALUM_EL2_RAMDISK_CHECK
     el2_check_ramdisk();
 #endif
 
+#ifdef TARGET_ALTRA
+    el2_print_reg("kernel entry", KERNEL_ENTRY_PA);
+    el2_print_reg("boot_args", BOOT_ARGS_PA);
+    uart_puts("[ALTRA-EL2] entering XNU at EL1\n");
+#else
     uart_puts("[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
     uart_hex(KERNEL_ENTRY_PA);
     uart_puts(" boot_args="); uart_hex(BOOT_ARGS_PA); uart_puts("\n");
     uart_puts("============================================================\n");
+#endif
 
     enter_el1_kernel(KERNEL_ENTRY_PA, BOOT_ARGS_PA);
 }
