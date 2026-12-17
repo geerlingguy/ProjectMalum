@@ -28,10 +28,10 @@ static struct malum_handoff g_handoff; /* copied from x0 by el2_main() */
 
 #ifdef TARGET_ALTRA
 #define KERNEL_ENTRY_PA g_handoff.kernel_entry_pa
-#define BOOT_ARGS_PA    g_handoff.boot_args_pa
+#define BOOT_ARGS_PA g_handoff.boot_args_pa
 /* XNU identifies CPUs and GIC redistributors by MPIDR_EL1[15:0], which is not unique on Altra
  * (cores differ in Aff2), so only the boot CPU can run until that is patched. */
-#define MAX_CPUS        1
+#define MAX_CPUS 1
 #else
 #define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
 #define BOOT_ARGS_PA    0x48280000ULL
@@ -506,7 +506,8 @@ static void el2_banner(void) {
 void el2_main(const struct malum_handoff *handoff) {
     /* Without a valid handoff there is no UART address to report through. */
     if (handoff->magic != MALUM_HANDOFF_MAGIC || handoff->version != MALUM_FORMAT_VERSION) {
-        for (;;) __asm__ volatile("wfe");
+        for (;;)
+            __asm__ volatile("wfe");
     }
     g_handoff = *handoff;
 #else

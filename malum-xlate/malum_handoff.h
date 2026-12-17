@@ -23,10 +23,10 @@ struct malum_payload {
     uint64_t magic;
     uint32_t version;
     uint32_t segment_count;
-    uint64_t region_pa;   /* RAM to reserve: all segments plus the memory given to XNU */
+    uint64_t region_pa; /* RAM to reserve: all segments plus the memory given to XNU */
     uint64_t region_size;
-    uint64_t clean_size;  /* bytes from region_pa to clean to the point of coherency */
-    uint64_t stub_pa;     /* entered at EL2 with the MMU off and x0 = handoff_pa */
+    uint64_t clean_size; /* bytes from region_pa to clean to the point of coherency */
+    uint64_t stub_pa;    /* entered at EL2 with the MMU off and x0 = handoff_pa */
     uint64_t handoff_pa;
     uint64_t board_uart_pa;
     uint64_t board_gicd_pa;
