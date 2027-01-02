@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define PAYLOAD_MAGIC 0x544c414d554c414dULL /* "MALUMALT" */
-#define PAYLOAD_VERSION 2u
+#define PAYLOAD_VERSION 3u
 #define PAYLOAD_MOST_PIECES 8u
 
 struct payload_piece {
@@ -31,6 +31,8 @@ struct payload {
     uint64_t boot_frame; /* the number of the boot CPU's redistributor */
     uint64_t boot_mpidr;
     uint64_t timer_hz;
+    uint64_t card_ram; /* for a graphics card, outside the region: has to be free, too. No bytes: none */
+    uint64_t card_ram_bytes;
     struct payload_piece piece[PAYLOAD_MOST_PIECES];
 };
-_Static_assert(sizeof(struct payload) == 304u, "altra_pack.py has the same layout");
+_Static_assert(sizeof(struct payload) == 320u, "altra_pack.py has the same layout");

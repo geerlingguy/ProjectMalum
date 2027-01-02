@@ -33,6 +33,8 @@ MSI_FRAME, USB_BAR = WINDOW + USB_BAR_BYTES, WINDOW + 2 * USB_BAR_BYTES  # more 
 GIB = 1 << 30
 # XNU gives Apple's network driver one physical address for each segment of packet buffers. Without an IOMMU only a page is contiguous.
 I210_ARGS = "skmem_drv_buf_seg_size=16384"
+CARD_RAM = 768 << 20  # what a graphics card gets below 4 GiB: some cards can't address the RAM where the kernel is
+WRITE_BACK = 2  # VM_WIMG_COPYBACK
 MOST_SFP = 2  # kPorts in sfp_altra.cpp
 SERIAL_BYTES = 21  # kSerialBytes in pci_altra.hpp
 # Nodes of the virtual machine that an Altra has nothing for
@@ -157,6 +159,37 @@ class Sfp:
 
 
 @dataclass(frozen=True)
+class Card:
+    """A graphics card, for an add-on with its driver. Ranges are an address and a size; (0, 0) is none"""
+    ecam: int
+    smmu: int
+    root_port: str
+    root_port_id: int
+    card: str
+    card_id: int
+    bars: tuple[tuple[int, int], ...]  # where UEFI puts them
+    rom: tuple[int, int]
+    ram: tuple[int, int]  # for the card and its driver
+    bridges: tuple[str, ...] = ()  # between the root port and the card: the card's own switch
+
+    def __post_init__(self) -> None:
+        if len(self.bars) != 6 or any(len(one) != 2 for one in (*self.bars, self.rom, self.ram)):
+            raise LayoutError("the graphics card's ranges are damaged")
+        if any(size and (not at or size & size - 1 or at % size) for at, size in (*self.bars, self.rom)) or not any(size for _, size in self.bars):
+            raise LayoutError("the graphics card has no usable addresses from UEFI")
+        if self.ram[0] % (4 << 20) or not 0 < self.ram[1] <= (1 << 32) - self.ram[0] or self.ram[1] % (4 << 20):
+            raise LayoutError("the graphics card's RAM is not in blocks of 4 MiB below 4 GiB")
+        if len(self.bridges) > 4:
+            raise LayoutError("there are too many PCI bridges above the graphics card")
+
+    def place(self) -> bytes:
+        """struct Place of card_altra.hpp"""
+        ranges = (value for one in (*self.bars, self.rom, self.ram) for value in one)
+        return struct.pack("<26Q", self.ecam, self.smmu, config_offset(self.root_port), self.root_port_id, config_offset(self.card), self.card_id, *ranges,
+                           *(config_offset(one) for one in self.bridges), *[0] * (4 - len(self.bridges)))
+
+
+@dataclass(frozen=True)
 class Machine:
     uart: int
     gicd: int
@@ -172,6 +205,7 @@ class Machine:
     usb: Usb | None = None
     i210: I210 | None = None
     sfp: Sfp | None = None
+    card: Card | None = None
 
     def __post_init__(self) -> None:
         frames = self.frames
@@ -217,7 +251,9 @@ class Machine:
             i210 = I210(**values.pop("i210")) if values["i210"] else values.pop("i210")
             sfp = values.pop("sfp")
             sfp = Sfp(**sfp | {name: tuple(sfp[name]) for name in ("ports", "regs", "bells")}) if sfp else sfp
-            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210, sfp=sfp)
+            card = values.pop("card")
+            card = Card(**card | {"bars": tuple(map(tuple, card["bars"])), "rom": tuple(card["rom"]), "ram": tuple(card["ram"]), "bridges": tuple(card["bridges"])}) if card else card
+            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210, sfp=sfp, card=card)
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise LayoutError(f"not a file from altra_machine.py: {error}") from None
 
@@ -340,6 +376,10 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
             dt.put("/device-tree/defaults", "malum-altra-nvme-writes", machine.nvme.writes.encode().ljust(SERIAL_BYTES, b"\0"))
     if machine.sfp:
         dt.put("/device-tree/defaults", "malum-altra-sfp", machine.sfp.place())
+    if machine.card:
+        dt.put("/device-tree/defaults", "malum-altra-card", machine.card.place())
+        # Without this the kernel maps RAM that isn't its own as a device's registers.
+        dt.put("/device-tree/defaults", "pmap-io-ranges", struct.pack("<QQI4s", *machine.card.ram, WRITE_BACK, b"CARD"))
 
     product = "/device-tree/product"
     dt.set(product, "product-name", name.encode() + b"\0")

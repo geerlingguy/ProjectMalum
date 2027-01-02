@@ -39,6 +39,9 @@ I210 = data.I210(ecam=USB.ecam, smmu=USB.smmu, root_port="0003:00:04.0", port="0
                  bar=0x1120_0000, intid=149)
 SFP = data.Sfp(ecam=0x23FF_F000_0000, smmu=0x23FF_E000_0000, root_port="0002:00:03.0", root_port_id=0xE103_1DEF,
                ports=("0002:03:00.0", "0002:03:00.1"), regs=(0x2000_0021_0000, 0x2000_0020_0000), bells=(0x2000_0010_0000, 0x2000_0000_0000))
+CARD = data.Card(ecam=0x2BFF_F000_0000, smmu=0x2BFF_E000_0000, root_port="0004:00:01.0", root_port_id=0xE101_1DEF, card="0004:03:00.0",
+                 card_id=0x7550_1002, bars=((0x2800_0000_0000, 1 << 34), (0, 0), (0x2804_0000_0000, 1 << 28), (0, 0), (0, 0), (0x2000_0000, 1 << 19)),
+                 rom=(0x2008_0000, 1 << 17), ram=(0xA480_0000, 768 << 20), bridges=("0004:01:00.0", "0004:02:00.0"))
 WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
@@ -236,6 +239,40 @@ class Description(unittest.TestCase):
             with self.subTest(change), self.assertRaises(data.LayoutError):
                 dataclasses.replace(SFP, **change)
 
+    def test_graphics_card(self) -> None:
+        iomem = "90000000-91ffffff : System RAM\n92000000-f6ffffff : System RAM\n  92000000-93ffffff : Kernel code\n80100000000-87fffffffff : System RAM\n"
+        with tempfile.TemporaryDirectory() as folder:
+            devices, port = Path(folder) / "devices", Path(folder) / "pci0004:00" / CARD.root_port
+            devices.mkdir()
+            inner = port / "0004:01:00.0" / "0004:02:00.0"  # the card's own switch
+            for at, kind, ids in ((port, "0x060400", ("0x1def", "0xe101")), (inner.parent, "0x060400", ("0x1002", "0x1478")),
+                                  (inner, "0x060400", ("0x1002", "0x1479")), (inner / CARD.card, "0x030000", ("0x1002", "0x7550"))):
+                at.mkdir(parents=True)
+                (devices / at.name).symlink_to(at)
+                for name, value in (("class", kind), ("vendor", ids[0]), ("device", ids[1])):
+                    (at / name).write_text(value + "\n")
+            new = "".join(f"pci {CARD.card}: {'ROM' if number == 8 else f'BAR {number}'} [mem {at:#x}-{at + size - 1:#x}{' 64bit pref' if number < 5 else ''}]\n"
+                          for number, (at, size) in enumerate((*CARD.bars, (0, 0), (0, 0), CARD.rom)) if size)
+            new += (f"pci {CARD.card}: BAR 4 [io  0x1000-0x10ff]\npci 0004:03:00.1: BAR 1 [mem 0x20100000-0x20103fff]\n"
+                    f"amdgpu {CARD.card}: BAR 0 [mem 0x280000000000-0x2807ffffffff 64bit pref]: assigned\n")  # resized later
+            old = re.sub(r"(BAR (\d)|ROM) \[", lambda m: f"reg {0x10 + 4 * int(m[2] or 8):#x}: [", new)
+            args = {4: CARD.ecam}, {4: CARD.smmu}
+            for log in (new, old):
+                found = machine.graphics_card(CARD.card, *args, log, iomem, devices)
+                self.assertEqual(dataclasses.replace(found, ram=CARD.ram), CARD)
+                self.assertEqual(found.ram, (0x92000000 + (0x65000000 - (768 << 20)) // 2 & ~0x3FFFFF, 768 << 20))
+            with self.assertRaisesRegex(data.LayoutError, "no usable addresses"):
+                machine.graphics_card(CARD.card, *args, "", iomem, devices)
+            with self.assertRaisesRegex(machine.MachineError, "below 4 GiB"):
+                machine.graphics_card(CARD.card, *args, new, "80100000000-87fffffffff : System RAM\n", devices)
+            with self.assertRaisesRegex(machine.MachineError, "not a graphics card"):
+                machine.graphics_card("0004:02:00.0", *args, new, iomem, devices)
+        described = dataclasses.replace(ASTRA, card=CARD)
+        self.assertEqual(data.Machine.from_json(described.to_json()), described)
+        for change in ({"bars": CARD.bars[:5]}, {"bars": ((0x1000, 0x2000), *CARD.bars[1:])}, {"ram": (0xA480_0000, 2 << 30)}, {"ram": (0xA480_0000, 0)}, {"bridges": ("0004:01:00.0",) * 5}):
+            with self.subTest(change), self.assertRaises(data.LayoutError):
+                dataclasses.replace(CARD, **change)
+
     def test_interrupt_routes(self) -> None:
         found = interrupts.routes(DSDT, 3)
         self.assertEqual(found, {(4, 0): 148, (4, 1): 149, (4, 2): 150, (4, 3): 1000})
@@ -293,9 +330,12 @@ class Payload(unittest.TestCase):
     def test_trustcache(self) -> None:
         first = struct.pack("<I16sI", 1, b"u" * 16, 2) + b"b" * 20 + b"\2\0" + b"c" * 20 + b"\2\0"
         second = struct.pack("<I16sI", 2, b"v" * 16, 2) + b"a" * 20 + b"\2\0\7\0" + b"b" * 20 + b"\2\0\7\0"
-        self.assertEqual(pack.trustcache([]), struct.pack("<III16xI", 1, 8, 2, 0))
-        self.assertEqual(pack.trustcache([second]), struct.pack("<II", 1, 8) + second)
-        self.assertEqual(pack.trustcache([first, second]), struct.pack("<III16sI", 1, 8, 2, b"u" * 16, 3)
+        header, spares = (CHIP.parents[2] / "core/kext/addon_slot.h").read_text(), b"".join(code + rest for code, rest in pack.SPARES.items())
+        prefix = re.search(r'ADDON_TRUST_PREFIX "(.{16})"', header)[1].encode()
+        self.assertEqual(spares, b"".join(prefix + struct.pack(">I", i) + b"\2\0\0\0" for i in range(int(re.search(r"ADDON_TRUST_SPARES (\d+)u", header)[1]))))
+        self.assertEqual(pack.trustcache([]), struct.pack("<III16xI", 1, 8, 2, 32) + spares)
+        self.assertEqual(pack.trustcache([second]), struct.pack("<III16sI", 1, 8, 2, b"v" * 16, 34) + spares + second[24:])
+        self.assertEqual(pack.trustcache([first, second]), struct.pack("<III16sI", 1, 8, 2, b"u" * 16, 35) + spares
                          + b"".join(letter * 20 + b"\2\0\0\0" for letter in (b"a", b"b", b"c")))
         for wrong in (b"", first[:-1], b"\3" + first[1:]):
             with self.assertRaisesRegex(pack.PackError, "not a trust cache"):
@@ -310,8 +350,10 @@ class Payload(unittest.TestCase):
         at = data.Layout.of(ASTRA, 8)
         payload = pack.pack(ASTRA, at, [pack.Piece("a", at.el2, b"stub"), pack.Piece("b", at.kernel, b"kernel")])
         fields = pack.HEADER.unpack_from(payload)
-        self.assertEqual(fields, (pack.MAGIC, 2, 2, at.start, at.end - at.start, at.free + 0x40_0000 - at.start, at.el2, at.rtc, ASTRA.uart,
-                                  ASTRA.gicd, ASTRA.gicr, ASTRA.gicr_bytes, 36, 0x12_0000, 25_000_000))
+        self.assertEqual(fields, (pack.MAGIC, 3, 2, at.start, at.end - at.start, at.free + 0x40_0000 - at.start, at.el2, at.rtc, ASTRA.uart,
+                                  ASTRA.gicd, ASTRA.gicr, ASTRA.gicr_bytes, 36, 0x12_0000, 25_000_000, 0, 0))
+        with_card = pack.pack(dataclasses.replace(ASTRA, card=CARD), at, [pack.Piece("a", at.el2, b"stub")])
+        self.assertEqual(pack.HEADER.unpack_from(with_card)[-2:], CARD.ram)
         start, to, size = pack.PIECE.unpack_from(payload, pack.HEADER.size + pack.PIECE.size)
         self.assertEqual((to, payload[start:start + size]), (at.kernel, b"kernel"))
 
@@ -321,6 +363,17 @@ class Payload(unittest.TestCase):
                        [pack.Piece("a", at.free, b"x")], [pack.Piece("a", at.el2 + i, b"x") for i in range(9)]):
             with self.subTest(len(pieces)), self.assertRaises(pack.PackError):
                 pack.pack(ASTRA, at, pieces)
+
+    def test_a_card_with_the_kernels_ram(self) -> None:
+        at = data.Layout(VIRT.ram, 0x3000_0000)
+        for ram, fits in (((0x5000_0000, 1 << 28), True), ((at.end & ~0x3F_FFFF, 1 << 28), False), ((0x5040_0000, 1 << 28), False), ((0xA000_0000, 1 << 28), True)):
+            described = dataclasses.replace(VIRT, card=dataclasses.replace(CARD, ram=ram))
+            with self.subTest(hex(ram[0])):
+                if fits:
+                    pack.pack(described, at, [pack.Piece("a", at.el2, b"x")])
+                else:
+                    with self.assertRaisesRegex(pack.PackError, "the kernel's, too"):
+                        pack.pack(described, at, [pack.Piece("a", at.el2, b"x")])
 
     def test_kernel_patches(self) -> None:
         kernel = bytearray(max(va for va, *_ in altra_kernel.PATCHES) - data.KERNEL_BASE_VA + 8)
@@ -596,14 +649,37 @@ class Driver(unittest.TestCase):
             self.assertIn(wanted, text)
         self.assertIn(f"kId = {machine.BNXT_ID:#x}".lower(), (CHIP / "bnxt.hpp").read_text().lower())
 
+    def test_card_place(self) -> None:
+        text = (CHIP / "card_altra.hpp").read_text()
+        ranges = [value for one in (*CARD.bars, CARD.rom, CARD.ram) for value in one]
+        self.assertEqual(CARD.place(), struct.pack("<26Q", CARD.ecam, CARD.smmu, 1 << 15, CARD.root_port_id, 3 << 20, CARD.card_id, *ranges, 1 << 20, 2 << 20, 0, 0))
+        names = re.sub(r"/\*.*?\*/|uint64_t|addon_range|\s", "", text[text.index("struct Place {") + 14:text.index("static_assert")]).split("}")[0]
+        self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "root_port_id", "function", "id", "bars[6]", "rom", "ram", "bridges[4]"])
+        self.assertIn(f"sizeof(Place) == {len(CARD.place())}u", text)
+        for file in (CHIP / "boot/altra_boot_data.py", CHIP / "card_altra.cpp"):
+            self.assertIn('"malum-altra-card"', file.read_text())
+
+    def test_addon(self) -> None:
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("malum_platform.hpp", "vma2_kpi.hpp"):
+                (Path(folder) / name).write_text('#include "card_altra_kpi.hpp"\n')
+            # Copied, because a file's own folder comes first when it includes another one
+            shutil.copy(CHIP / "card_altra.cpp", folder)
+            subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{folder}", f"-I{ROOT / 'tests'}", f"-I{CHIP}", f"-I{ROOT / 'core/kext'}",
+                            Path(folder) / "card_altra.cpp", ROOT / "tests/card_altra_addon.cpp", "-o", Path(folder) / "driver"], check=True)
+            self.assertEqual(subprocess.run([Path(folder) / "driver"], capture_output=True, text=True, timeout=30).stdout, "ok\n")
+
     def test_configuration_space(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         with tempfile.TemporaryDirectory() as folder:
             driver = Path(folder) / "driver"
-            for name in ("pci_altra_driver", "usb_bridge_altra_driver", "i210_function_altra_driver"):
-                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / f"tests/{name}.cpp", "-o", driver], check=True)
+            for name in ("pci_altra_driver", "usb_bridge_altra_driver", "i210_function_altra_driver", "card_altra_driver"):
+                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", f"-I{ROOT / 'core/kext'}", ROOT / f"tests/{name}.cpp", "-o", driver], check=True)
                 self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
 
 
@@ -664,6 +740,14 @@ class Boot(unittest.TestCase):
     def test_a_damaged_payload(self) -> None:
         shown = self.start(self.payload(VIRT)[:200], "Back to UEFI")
         self.assertIn("payload.bin is damaged", shown, shown[-4000:])
+
+    @unittest.skipUnless(QEMU and UEFI, "needs qemu-system-aarch64 and qemu-efi-aarch64")
+    def test_ram_for_a_graphics_card(self) -> None:
+        for ram, until in (((0xA000_0000, 1 << 28), "EL1 PASSED"), ((0xF000_0000, 1 << 28), "Back to UEFI")):  # UEFI keeps some of the last block
+            with self.subTest(hex(ram[0])):
+                shown = self.start(self.payload(dataclasses.replace(VIRT, card=dataclasses.replace(CARD, ram=ram))), until)
+                self.assertIn(until, shown, shown[-4000:])
+                self.assertEqual("the graphics card's RAM is not free" in shown, until == "Back to UEFI", shown[-4000:])
 
     def test_the_astras_stub(self) -> None:
         stub = pack.build_el2(ASTRA, data.Layout.of(ASTRA, 256), self.work)

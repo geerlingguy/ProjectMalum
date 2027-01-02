@@ -12,6 +12,7 @@ for an NVMe drive.
 | `i210_altra.cpp`, `i210_altra.hpp`, `i210_function_altra.hpp` | Gives an Intel I210 network port to Apple's own driver, next to the USB controller. Only if the machine's file has the port |
 | `sfp_altra.cpp`, `bnxt.hpp`, `tcp_join.hpp` | The driver for the two SFP28 ports of a Broadcom BCM57414, which macOS has none for. Only if the machine's file has the ports |
 | `sfp_list_altra.cpp` | Lists those ports in the I/O Registry, so that macOS gives them a place in System Settings and an address |
+| `card_altra.cpp`, `card_altra.hpp` | The board's side of a graphics card: checks it, and starts the add-on with its driver. No card's own code is here |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
 | `boot/altra_interrupts.py` | Finds an interrupt that no device uses, in ACPI, for the network port |
@@ -56,6 +57,14 @@ XNU has one input thread for each interface, which also sends answers, and with 
 16 KB, if nothing in their headers would be lost. And when 16 or more packets are sent in about a millisecond, a thread of the driver's takes over copying them for the card, until nothing was sent for 1 ms. The
 boot-args `malum_sfp_join=0` and `malum_sfp_send=0` turn these off. If macOS forwards packets to another network, joined ones may be too large there; that wasn't tested.
 
+**Graphics cards.** A card's driver isn't part of Malum. It comes as an add-on, which a tool writes into the kernel's [add-on slot](../../../core/kext/addon_slot.h), as on the Raspberry Pi 5. With
+`altra_machine.py --card` the add-on also gets the card's place: its configuration space, its BARs and option ROM where UEFI put them, and 768 MiB of RAM below 4 GiB, because some cards can't address the RAM where
+the kernel is. The loader checks that UEFI leaves that RAM free, and the kernel maps it cached. Before the add-on starts, `card_altra.cpp` checks that it is the same card at the same addresses and that the SMMU is off.
+It turns off No Snoop, wired interrupts and bus mastering in all of the card's functions; the add-on turns bus mastering on when the card is ready for it. In the bridges above the card, also those of a switch on the card, it is turned on, as UEFI can leave it off. If something doesn't fit, the add-on starts without a card.
+A card that UEFI gives no addresses, because one of its BARs is too large, isn't possible yet. The boot-arg `malum_addon=0` leaves the card and the add-on alone.
+
+There is no display for an add-on to draw on yet: the members of `struct addon_host` for that are null.
+
 ## Where the details come from
 
 | What | From |
@@ -83,7 +92,8 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - Turning cores off, when there are more than 64
 - Setting the clock from macOS: it's lost at the next start
 - The USB controller's own interrupt, and more than one controller
-- Everything with a picture
+- A display, and so everything with a picture
+- Graphics cards that UEFI gives no addresses
 - The network ports' own interrupts
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors

@@ -140,6 +140,11 @@ static int good_header(const struct payload *p) {
     if (p->region + p->region_bytes < p->region || p->loaded_bytes > p->region_bytes) return 0;
     for (uint32_t i = 0; i < p->pieces; ++i)
         if (!inside(p->piece[i].to, p->piece[i].bytes, p->region, p->loaded_bytes)) return 0;
+    if (p->card_ram_bytes != 0u) {
+        const uint64_t end = p->card_ram + p->card_ram_bytes;
+        if ((p->card_ram | p->card_ram_bytes) % PAGE != 0u || end < p->card_ram) return 0;
+        if (p->card_ram < p->region + p->region_bytes && p->region < end) return 0;
+    }
     if (p->clock % 4u != 0u || !inside(p->clock, 4u, p->region, p->loaded_bytes)) return 0;
     return inside(p->entry, 4u, p->region, p->loaded_bytes);
 }
@@ -204,7 +209,7 @@ static int free_later(const uint8_t *map, uint64_t map_bytes, uint64_t step, uin
     return found == bytes;
 }
 
-static efi_status leave_uefi(efi_handle image, uint64_t first, uint64_t bytes) {
+static efi_status leave_uefi(efi_handle image, const struct payload *p) {
     static _Alignas(16) uint8_t map[64 * 1024];
     efi_status status = EFI_ABORTED;
     /* The first call may change the map, and then it wants the new one (7.4.6). */
@@ -213,7 +218,8 @@ static efi_status leave_uefi(efi_handle image, uint64_t first, uint64_t bytes) {
         uint32_t version = 0;
         status = g_boot->get_memory_map(&map_bytes, map, &key, &step, &version);
         if (EFI_ERROR(status)) return status;
-        if (!free_later(map, map_bytes, step, first, bytes)) return EFI_NOT_FOUND;
+        if (!free_later(map, map_bytes, step, p->region, p->region_bytes)) return EFI_NOT_FOUND;
+        if (!free_later(map, map_bytes, step, p->card_ram, p->card_ram_bytes)) return EFI_NO_MAPPING;
         status = g_boot->exit_boot_services(image, key);
     }
     return status;
@@ -261,10 +267,11 @@ static efi_status start(efi_handle image) {
         if (!seconds) put("UEFI has no time: macOS starts in 1970\n");
         *(volatile uint32_t *)p.clock = seconds;
         put("leaving UEFI\n");
-        status = leave_uefi(image, p.region, p.region_bytes);
+        status = leave_uefi(image, &p);
     }
     if (EFI_ERROR(status)) {
         if (status == EFI_NOT_FOUND) put("not all of the kernel's RAM is free: try --ram with less\n");
+        if (status == EFI_NO_MAPPING) put("the graphics card's RAM is not free: start without --card\n");
         g_boot->free_pages(region, p.loaded_bytes / PAGE);
         return status;
     }

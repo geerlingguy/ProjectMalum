@@ -13,6 +13,7 @@ typedef uint16_t efi_char; /* L"" with -fshort-wchar, which is what the Windows 
 #define EFI_LOAD_ERROR EFI_ERROR_CODE(1)
 #define EFI_UNSUPPORTED EFI_ERROR_CODE(3)
 #define EFI_NOT_FOUND EFI_ERROR_CODE(14)
+#define EFI_NO_MAPPING EFI_ERROR_CODE(17)
 #define EFI_ABORTED EFI_ERROR_CODE(21)
 #define EFI_END_OF_FILE EFI_ERROR_CODE(31)
 

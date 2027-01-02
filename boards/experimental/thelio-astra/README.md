@@ -123,6 +123,17 @@ sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.
 
 macOS then has the interfaces `bnxt0` and `bnxt1`. The boot-arg `malum_sfp=0` leaves the ports alone. Don't reset the PCI bus of the ports in Linux: the chip was gone until the next power cycle.
 
+## Graphics card
+
+Not tried on the machine yet, and there is no display to draw on. The driver of a card comes as an add-on in the kernel's [add-on slot](../../../core/kext/addon_slot.h). Add the card to the machine's file
+(`lspci -D | grep -i vga`), while Linux's log since its start is still there:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --card 0004:03:00.0 > machine.json
+```
+
+With an add-on in the slot, the kernel says `[MALUM-CARD] starting the add-on with a card`. [What the add-on gets](../../../drivers/experimental/altra/README.md) is the same for every card.
+
 ## What it looks like
 
 After about two minutes (shortened, from a start with `--cpus 32`):
