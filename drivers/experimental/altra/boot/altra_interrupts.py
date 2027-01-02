@@ -84,6 +84,15 @@ def firmware_bar(log: str, bdf: str, number: int = 0) -> int:
     return int(found[1], 16)
 
 
+def firmware_ranges(log: str, bdf: str) -> dict[int, tuple[int, int]]:
+    """The address and size of each memory BAR, and of the option ROM as number 8, as UEFI left them: Linux may move and resize them."""
+    found = {}
+    for name, first, last in re.findall(re.escape(bdf) + r": (BAR \d|ROM|reg 0x[0-9a-f]+:) \[mem 0x([0-9a-f]+)-0x([0-9a-f]+)(?: 64bit)?(?: pref)?\](?!: )", log):
+        number = 8 if name == "ROM" else int(name[4:]) if name[0] == "B" else (int(name[4:-1], 16) - 0x10) // 4
+        found.setdefault(number, (int(first, 16), int(last, 16) + 1 - int(first, 16)))
+    return found
+
+
 def interrupt_pin(config: bytes) -> int | None:
     """INTA is 0"""
     return config[0x3D] - 1 if config[0x3D] else None

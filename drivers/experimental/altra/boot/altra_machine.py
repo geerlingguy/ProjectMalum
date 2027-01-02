@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import altra_interrupts  # noqa: E402
-from altra_boot_data import GICR_FRAME, I210, LayoutError, Machine, Nvme, Sfp, Usb  # noqa: E402
+from altra_boot_data import CARD_RAM, GICR_FRAME, Card, I210, LayoutError, Machine, Nvme, Sfp, Usb  # noqa: E402
 
 TABLES = Path("/sys/firmware/acpi/tables")
 DEVICES, IRQS = Path("/sys/bus/pci/devices"), Path("/sys/kernel/irq")
@@ -115,15 +115,16 @@ def pci_id(device: Path) -> int:
     return int((device / "device").read_text(), 16) << 16 | int((device / "vendor").read_text(), 16)
 
 
-def pci_function(bdf: str, kind: str, what: str, spaces: dict[int, int], through: dict[int, int], devices: Path) -> tuple[int, int, str, int]:
-    """Its segment's configuration space and SMMU, and its root port with that one's ID"""
+def pci_function(bdf: str, kind: str, what: str, spaces: dict[int, int], through: dict[int, int], devices: Path,
+                 behind_others: bool = False) -> tuple[int, int, str, int]:
+    """Its segment's configuration space and SMMU, and its root port with that one's ID. kind: how its class starts"""
     device = devices / bdf
     if not BDF.fullmatch(bdf) or not device.is_dir():
         raise MachineError(f"there is no PCI device {bdf}; `lspci -D` lists them")
-    if (device / "class").read_text().strip() != kind:
+    if not (device / "class").read_text().startswith(kind):
         raise MachineError(f"{bdf} is not {what}")
     above = [part for part in device.resolve().parts[:-1] if BDF.fullmatch(part)]
-    if len(above) != 1:
+    if not above or (len(above) != 1 and not behind_others):
         raise MachineError(f"{bdf} has {len(above)} PCI bridges above it; the driver only knows a device directly at a root port")
     segment, port = int(bdf[:4], 16), devices / above[0]
     if segment not in spaces or segment not in through:
@@ -180,6 +181,24 @@ def sfp_ports(bdfs: list[str], spaces: dict[int, int], through: dict[int, int], 
     return Sfp(*above[0], tuple(bdfs), regs, bells)
 
 
+def card_ram(iomem: str) -> tuple[int, int]:
+    """From the middle of the largest block below 4 GiB: UEFI takes its own memory from the ends."""
+    size, start = max(((int(last, 16) + 1 - int(first, 16), int(first, 16))
+                       for first, last in re.findall(r"(?m)^([0-9a-f]+)-([0-9a-f]+) : System RAM$", iomem) if int(last, 16) < 1 << 32), default=(0, 0))
+    at = start + (size - CARD_RAM) // 2 & ~((4 << 20) - 1)
+    if at < start:
+        raise MachineError(f"no {CARD_RAM >> 20} MiB of RAM below 4 GiB for the graphics card")
+    return at, CARD_RAM
+
+
+def graphics_card(bdf: str, spaces: dict[int, int], through: dict[int, int], log: str, iomem: str, devices: Path = DEVICES) -> Card:
+    # Many cards have a PCI Express switch of their own, so there may be more bridges.
+    ecam, smmu, port, port_id = pci_function(bdf, "0x03", "a graphics card", spaces, through, devices, behind_others=True)
+    ranges = altra_interrupts.firmware_ranges(log, bdf)
+    return Card(ecam, smmu, port, port_id, bdf, pci_id(devices / bdf), tuple(ranges.get(number, (0, 0)) for number in range(6)),
+                ranges.get(8, (0, 0)), card_ram(iomem))
+
+
 def kernel_log() -> str:
     return subprocess.run(["journalctl", "-k", "-b", "0", "--no-pager"], capture_output=True, text=True, check=True).stdout
 
@@ -192,6 +211,7 @@ def main() -> int:
     ap.add_argument("--usb", metavar="ADDRESS", help="the PCI address of the USB controller for macOS")
     ap.add_argument("--i210", metavar="ADDRESS", help="the PCI address of the Intel I210 network port for macOS; needs --usb")
     ap.add_argument("--sfp", metavar="ADDRESS[,ADDRESS]", help="the PCI addresses of one or both SFP28 ports of a Broadcom BCM57414 for macOS")
+    ap.add_argument("--card", metavar="ADDRESS", help="the PCI address of a graphics card for an add-on in the kernel that has its driver")
     args = ap.parse_args()
     if args.allow_writes and not args.nvme:
         ap.error("--allow-writes needs --nvme")
@@ -201,17 +221,19 @@ def main() -> int:
         gicd, gicr, gicr_bytes, cpus = interrupt_controller((TABLES / "APIC").read_bytes())
         log = kernel_log()
         frames, boot = redistributors(log, gicr, gicr_bytes, cpus)
-        ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
-        nvme = usb = i210 = sfp = None
-        if args.nvme or args.usb or args.sfp:
+        iomem = Path("/proc/iomem").read_text()
+        ram, ram_bytes = largest_ram(iomem)
+        nvme = usb = i210 = sfp = card = None
+        if args.nvme or args.usb or args.sfp or args.card:
             spaces, through = config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes())
             nvme = nvme_drive(args.nvme, spaces, through, writes=args.allow_writes) if args.nvme else None
             usb = usb_controller(args.usb, spaces, through) if args.usb else None
             i210 = network_port(args.i210, spaces, through, log, (TABLES / "DSDT").read_bytes()) if args.i210 else None
             sfp = sfp_ports(args.sfp.split(","), spaces, through, log) if args.sfp else None
+            card = graphics_card(args.card, spaces, through, log, iomem) if args.card else None
         machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
                           boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
-                          ram_bytes=ram_bytes, nvme=nvme, usb=usb, i210=i210, sfp=sfp)
+                          ram_bytes=ram_bytes, nvme=nvme, usb=usb, i210=i210, sfp=sfp, card=card)
     except (OSError, subprocess.CalledProcessError, MachineError, LayoutError, altra_interrupts.RouteError) as error:
         sys.exit(f"altra_machine.py: {error}")
     sys.stdout.write(machine.to_json())

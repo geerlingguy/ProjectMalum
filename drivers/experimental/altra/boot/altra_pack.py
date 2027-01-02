@@ -32,9 +32,11 @@ CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-Os", "-std=gnu11", "-Wall"
           "-fno-tree-loop-distribute-patterns", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none",
           "-Wl,-z,noexecstack"]
 # struct payload and struct payload_piece of altra_payload.h
-HEADER, PIECE, MOST_PIECES = struct.Struct("<QII12Q"), struct.Struct("<3Q"), 8
-MAGIC, VERSION = int.from_bytes(b"MALUMALT", "little"), 2
+HEADER, PIECE, MOST_PIECES = struct.Struct("<QII14Q"), struct.Struct("<3Q"), 8
+MAGIC, VERSION = int.from_bytes(b"MALUMALT", "little"), 3
 PAGE = 4096
+# Code hashes of no program, which the installer of an add-on can replace (core/kext/addon_slot.h)
+SPARES = {b"ADDON SPARE HASH" + struct.pack(">I", i): bytes([2, 0, 0, 0]) for i in range(32)}
 KERNEL_BYTES = 81_674_240  # vma2_arm64.img of 26B131
 
 
@@ -78,10 +80,10 @@ def trustcache(files: list[bytes]) -> bytes:
         if version not in sizes or len(one) != 24 + count * sizes[version]:
             raise PackError("not a trust cache of version 1 or 2")
         for at in range(24, len(one), sizes[version]):
-            # Without the launch constraint in the last two bytes: a copied system doesn't meet them all.
-            programs.setdefault(one[at:at + 20], one[at:at + 22] + bytes(2))
-    if len(lists) == 1:
-        return struct.pack("<II", 1, 8) + lists[0]
+            # A single list keeps its launch constraints, in the last two bytes. A copied system, with several, doesn't meet them all.
+            constraint = one[at + 22:at + sizes[version]] if len(lists) == 1 else b""
+            programs.setdefault(one[at:at + 20], one[at:at + 22] + constraint.ljust(2, b"\0"))
+    programs |= {code: code + rest for code, rest in SPARES.items()}
     return struct.pack("<III16sI", 1, 8, 2, lists[0][4:20] if lists else b"", len(programs)) + b"".join(v for _, v in sorted(programs.items()))
 
 
@@ -97,8 +99,11 @@ def pack(machine: data.Machine, at: data.Layout, pieces: list[Piece]) -> bytes:
         if piece.at < last or piece.at + len(piece.content) > at.free:
             raise PackError(f"{piece.name} at {piece.at:#x} runs into {before} or over the end")
         last, before = piece.at + len(piece.content), piece.name
+    card_ram = machine.card.ram if machine.card else (0, 0)
+    if card_ram[1] and card_ram[0] < at.end and at.start < sum(card_ram):
+        raise PackError("the graphics card's RAM is the kernel's, too")
     header = HEADER.pack(MAGIC, VERSION, len(pieces), at.start, at.end - at.start, loaded, at.el2, at.rtc, machine.uart,
-                         machine.gicd, machine.gicr, machine.gicr_bytes, machine.boot_frame, machine.boot_mpidr, machine.timer_hz)
+                         machine.gicd, machine.gicr, machine.gicr_bytes, machine.boot_frame, machine.boot_mpidr, machine.timer_hz, *card_ram)
     table, body = bytearray(), bytearray()
     for piece in pieces:
         body += bytes(-len(body) % PAGE)
