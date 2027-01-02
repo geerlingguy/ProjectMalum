@@ -4,9 +4,10 @@
 (Apple silicon or Intel) or a Linux computer does all of it: it downloads macOS from Apple, builds the kernel and the
 disk, and writes the card.
 
-**Use an SD card or an NVMe drive.** That's what we test macOS with. The installer writes an NVMe drive in a USB
-enclosure; then you move it to the Pi. It can also write a USB drive, but nobody has tried a USB stick or a USB SSD as
-the start drive. The installer says so before it erases one.
+**Use an SD card or an NVMe drive.** That's what we test macOS with. The installer can write an NVMe drive in a USB
+enclosure before you move it to the Pi. It can also write a USB drive and warns you before erasing it.
+In [one community test](#first-boot-over-ssh), a Pi 5 booted a customized image from a Crucial MX300 SATA SSD
+connected over USB. That test used a separate program to write the drive.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -459,6 +460,8 @@ Results carry this `data`:
 
 ## First boot
 
+If you won't have a screen or keyboard, [set up SSH and a way back](#first-boot-over-ssh) before writing the drive.
+
 Put the drive in the Pi, connect the monitor, a keyboard and a mouse, and then the power. White text runs over the
 screen, then the sign-in window or the desktop appears. The first start is the slow one, because macOS sets itself up.
 Give it 20 minutes and don't switch the Pi off before that. Later starts are quicker.
@@ -484,6 +487,51 @@ Raspberry Pi Imager.
 The Pi 5 firmware loads `kernel_2712.img` from BOOT. If more than one drive is connected, the
 [boot order](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER)
 in the bootloader configuration decides which one starts. The installer does not change it.
+
+### First boot over SSH
+
+For a headless first start, use Ethernet on a network with DHCP. The installer can turn on Remote Login.
+Including the [Wi-Fi firmware](#wi-fi-and-bluetooth) doesn't tell macOS which network to join.
+
+1. **Arrange a way back.** If you're connected through Linux on the Pi, that connection will drop when
+   the Pi restarts. Make sure you can reach a second computer on the same network independently. Check
+   [which drive will boot](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER)
+   and have someone on site or a separate way to recover the Pi if it never reaches the network.
+2. **Build with a login key.** Copy only the SSH public key from the second computer to the builder.
+   For example, with that file in the current directory, this makes an image and asks for a new password:
+
+   ```bash
+   ./malum-install --out ~/malum-ssh.img --size 28g --account tester --ssh-key ./tester.pub --hostname malum
+   ```
+
+   Use a fresh output path. Keep the private key on the second computer. You don't need automatic login
+   or a root key. Set the [account and key](#accounts-and-ssh) when building the image. You can't add
+   them later with `--base-image`.
+3. **Write the image to a spare drive** as described above. Connect the Ethernet cable before starting
+   the Pi. From the second computer, check the router's DHCP leases for the new address. Allow up to
+   20 minutes for the first start. The Pi's usual Linux address may now belong to a different host.
+4. **Check the host key and sign in.** Replace `ADDRESS` with the new address and use the matching
+   private key. Give this installation its own host key alias so it won't share Linux's entry.
+
+   ```sh
+   ssh -o HostKeyAlias=malum-test -o IdentitiesOnly=yes -i ~/.ssh/tester tester@ADDRESS
+   ```
+
+   Before accepting the host key, check its fingerprint through a trusted, independent channel.
+   For example, for ED25519, someone with local shell access on the Pi can run
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in macOS. If you can't verify the key or it
+   has changed, stop. Keep the Linux entry and leave host key checking on.
+
+   Once signed in, run `uname -s`, `uname -m` and `sw_vers`.
+   Look for `Darwin`, `arm64` and the macOS version. An open SSH port alone can't tell you which OS booted.
+
+In [one Pi 5 test with a USB SATA SSD](https://github.com/Cam396/ProjectMalum/issues/149#issuecomment-8286747970),
+a Windows computer provided a temporary WPA2 hotspot and the SSH client. That image had two extra
+`launchd` jobs. One tried to join the hotspot. The other requested a restart 15 minutes after its first
+launch, returning the Pi to Linux because USB had been selected for one boot only. **The installer adds
+neither job.** A timer like this can't help if the Pi hangs before the job starts.
+
+### Serial console
 
 For a serial console, connect a 3.3 V adapter at 115200 8N1. The UART is chosen when the kernel is
 packed: `--console rp1` (default) uses GPIO14/15 on the 40-pin header, `--console debug` uses the
@@ -554,7 +602,7 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - Starting a Pi from a drive that a real Mac built and wrote, or from an image made on an Intel Mac.
 - Starting from a card or drive written on Linux, by us. It has worked for two people ([#54](https://github.com/Cam396/ProjectMalum/issues/54), [#109](https://github.com/Cam396/ProjectMalum/issues/109)). In our own
   tests the kernel came over the network.
-- Starting from a USB stick or USB SSD.
+- Starting from a USB stick. For the USB SSD boot report, see [First boot over SSH](#first-boot-over-ssh).
 - Starting from an NVMe drive alone, by us. In our tests the kernel came over the network and macOS from the drive. It has
   worked for three people, two of them on a Pi 5 ([what we know](STATUS.md#nvme)).
 - Writing real drives other than one SD card. Otherwise the drive code ran against attached disk images and a virtual USB
