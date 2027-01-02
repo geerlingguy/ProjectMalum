@@ -170,6 +170,7 @@ class Card:
     bars: tuple[tuple[int, int], ...]  # where UEFI puts them
     rom: tuple[int, int]
     ram: tuple[int, int]  # for the card and its driver
+    bridges: tuple[str, ...] = ()  # between the root port and the card: the card's own switch
 
     def __post_init__(self) -> None:
         if len(self.bars) != 6 or any(len(one) != 2 for one in (*self.bars, self.rom, self.ram)):
@@ -178,11 +179,14 @@ class Card:
             raise LayoutError("the graphics card has no usable addresses from UEFI")
         if self.ram[0] % (4 << 20) or not 0 < self.ram[1] <= (1 << 32) - self.ram[0] or self.ram[1] % (4 << 20):
             raise LayoutError("the graphics card's RAM is not in blocks of 4 MiB below 4 GiB")
+        if len(self.bridges) > 4:
+            raise LayoutError("there are too many PCI bridges above the graphics card")
 
     def place(self) -> bytes:
         """struct Place of card_altra.hpp"""
         ranges = (value for one in (*self.bars, self.rom, self.ram) for value in one)
-        return struct.pack("<22Q", self.ecam, self.smmu, config_offset(self.root_port), self.root_port_id, config_offset(self.card), self.card_id, *ranges)
+        return struct.pack("<26Q", self.ecam, self.smmu, config_offset(self.root_port), self.root_port_id, config_offset(self.card), self.card_id, *ranges,
+                           *(config_offset(one) for one in self.bridges), *[0] * (4 - len(self.bridges)))
 
 
 @dataclass(frozen=True)
@@ -248,7 +252,7 @@ class Machine:
             sfp = values.pop("sfp")
             sfp = Sfp(**sfp | {name: tuple(sfp[name]) for name in ("ports", "regs", "bells")}) if sfp else sfp
             card = values.pop("card")
-            card = Card(**card | {"bars": tuple(map(tuple, card["bars"])), "rom": tuple(card["rom"]), "ram": tuple(card["ram"])}) if card else card
+            card = Card(**card | {"bars": tuple(map(tuple, card["bars"])), "rom": tuple(card["rom"]), "ram": tuple(card["ram"]), "bridges": tuple(card["bridges"])}) if card else card
             return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210, sfp=sfp, card=card)
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise LayoutError(f"not a file from altra_machine.py: {error}") from None

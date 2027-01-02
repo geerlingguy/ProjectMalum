@@ -5,8 +5,8 @@
 #include <string.h>
 
 inline constexpr uint64_t kEcam = 0x2BFFF0000000u, kSmmu = 0x2BFFE0000000u, kBridge = 1u << 15,
-                          kFunction = 3u << 20;
-extern uint32_t g_space[malum::card_altra::kFunctions][1024], g_bridge[1024], g_smmu[1024];
+                          kInner = 1u << 20, kFunction = 3u << 20;
+extern uint32_t g_space[malum::card_altra::kFunctions][1024], g_bridge[1024], g_inner[2][1024], g_smmu[1024];
 extern malum::card_altra::Place g_place;
 extern uint32_t g_wanted;
 extern bool g_named;
@@ -28,10 +28,12 @@ namespace malum {
 struct MmioRegion {
     uint32_t *at = nullptr;
     bool map(uint64_t address, uint64_t) {
-        at = address == kSmmu               ? g_smmu
-             : address == kEcam + kBridge   ? g_bridge
-             : address == kEcam + kFunction ? g_space[0]
-                                            : nullptr;
+        at = address == kSmmu                ? g_smmu
+             : address == kEcam + kBridge    ? g_bridge
+             : address == kEcam + kInner     ? g_inner[0]
+             : address == kEcam + 2 * kInner ? g_inner[1]
+             : address == kEcam + kFunction  ? g_space[0]
+                                             : nullptr;
         return at != nullptr;
     }
     uint32_t rd32(uint64_t offset) const { return at[offset / 4u]; }

@@ -194,9 +194,10 @@ def card_ram(iomem: str) -> tuple[int, int]:
 def graphics_card(bdf: str, spaces: dict[int, int], through: dict[int, int], log: str, iomem: str, devices: Path = DEVICES) -> Card:
     # Many cards have a PCI Express switch of their own, so there may be more bridges.
     ecam, smmu, port, port_id = pci_function(bdf, "0x03", "a graphics card", spaces, through, devices, behind_others=True)
+    bridges = [part for part in (devices / bdf).resolve().parts[:-1] if BDF.fullmatch(part)][1:]
     ranges = altra_interrupts.firmware_ranges(log, bdf)
     return Card(ecam, smmu, port, port_id, bdf, pci_id(devices / bdf), tuple(ranges.get(number, (0, 0)) for number in range(6)),
-                ranges.get(8, (0, 0)), card_ram(iomem))
+                ranges.get(8, (0, 0)), card_ram(iomem), tuple(bridges))
 
 
 def kernel_log() -> str:

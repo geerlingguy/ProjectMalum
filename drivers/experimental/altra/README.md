@@ -60,7 +60,7 @@ boot-args `malum_sfp_join=0` and `malum_sfp_send=0` turn these off. If macOS for
 **Graphics cards.** A card's driver isn't part of Malum. It comes as an add-on, which a tool writes into the kernel's [add-on slot](../../../core/kext/addon_slot.h), as on the Raspberry Pi 5. With
 `altra_machine.py --card` the add-on also gets the card's place: its configuration space, its BARs and option ROM where UEFI put them, and 768 MiB of RAM below 4 GiB, because some cards can't address the RAM where
 the kernel is. The loader checks that UEFI leaves that RAM free, and the kernel maps it cached. Before the add-on starts, `card_altra.cpp` checks that it is the same card at the same addresses and that the SMMU is off.
-It turns off No Snoop, wired interrupts and bus mastering in all of the card's functions; the add-on turns bus mastering on when the card is ready for it. If something doesn't fit, the add-on starts without a card.
+It turns off No Snoop, wired interrupts and bus mastering in all of the card's functions; the add-on turns bus mastering on when the card is ready for it. In the bridges above the card, also those of a switch on the card, it is turned on, as UEFI can leave it off. If something doesn't fit, the add-on starts without a card.
 A card that UEFI gives no addresses, because one of its BARs is too large, isn't possible yet. The boot-arg `malum_addon=0` leaves the card and the add-on alone.
 
 There is no display for an add-on to draw on yet: the members of `struct addon_host` for that are null.

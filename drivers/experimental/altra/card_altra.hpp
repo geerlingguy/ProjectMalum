@@ -15,8 +15,9 @@ struct Place {
     uint64_t function, id;
     addon_range bars[6], rom; /* as UEFI leaves them */
     addon_range ram;
+    uint64_t bridges[4]; /* the card's own PCI Express switch, if it has one: its ports; 0: no more */
 };
-static_assert(sizeof(Place) == 176u);
+static_assert(sizeof(Place) == 208u);
 
 inline constexpr uint32_t kFunctions = 8u, kFunctionBytes = 0x1000u;
 inline constexpr uint32_t kHeaderType = 0x0Cu, kBars = 0x10u, kRom = 0x30u, kSeveralFunctions = 1u << 23;
@@ -40,6 +41,11 @@ template <class Read> constexpr uint32_t moved_bar(const Place &at, Read read) n
 constexpr bool leads_to(uint32_t buses, uint64_t function) noexcept {
     const uint64_t bus = function >> 20 & 0xFFu;
     return bus >= (buses >> 8 & 0xFFu) && bus <= (buses >> 16 & 0xFFu);
+}
+
+/* A bridge's command register, to let the card's DMA through once the card itself may: UEFI can leave that off. */
+constexpr uint32_t passing(uint32_t command) noexcept {
+    return (command & 0xFFFFu) | pci_altra::kBusMaster;
 }
 
 /* All of the card's functions: no bus mastering, no wired interrupt, no No Snoop. Only the first one decodes memory.

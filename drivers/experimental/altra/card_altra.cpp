@@ -50,6 +50,12 @@ bool find_card() {
         card.wr32(f * card_altra::kFunctionBytes + offset, value);
     });
     card.wr32(card_altra::kRom, static_cast<uint32_t>(at.rom.address)); /* without the bit that turns it on */
+    bridge.wr32(pci_altra::kCommand, card_altra::passing(bridge.rd32(pci_altra::kCommand)));
+    for (const uint64_t port : at.bridges) {
+        MmioRegion inner{};
+        if (port == 0u || !inner.map(at.ecam + port, 0x1000u)) break;
+        inner.wr32(pci_altra::kCommand, card_altra::passing(inner.rd32(pci_altra::kCommand)));
+    }
     g_card.bytes = sizeof(g_card);
     g_card.config = at.ecam + at.function;
     for (uint32_t i = 0u; i < 6u; ++i)

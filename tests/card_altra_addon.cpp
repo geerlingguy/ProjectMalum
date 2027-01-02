@@ -7,7 +7,7 @@
 
 using namespace malum;
 
-uint32_t g_space[card_altra::kFunctions][1024], g_bridge[1024], g_smmu[1024];
+uint32_t g_space[card_altra::kFunctions][1024], g_bridge[1024], g_inner[2][1024], g_smmu[1024];
 card_altra::Place g_place;
 uint32_t g_wanted = 1u;
 bool g_named = true;
@@ -51,6 +51,10 @@ int main() {
     g_place.bars[0] = {0x280000000000u, 1u << 28};
     g_place.rom = {0x20040000u, 1u << 17};
     g_place.ram = {0xA4800000u, 768u << 20};
+    g_place.bridges[0] = kInner;
+    g_place.bridges[1] = 2u * kInner;
+    g_bridge[1] = 0x00100007u;
+    g_inner[0][1] = g_inner[1][1] = 0x00100003u;
     g_bridge[0] = 0xE1011DEFu;
     g_bridge[6] = 0x00030100u;
     memset(g_space, 0xFF, sizeof g_space);
@@ -69,6 +73,7 @@ int main() {
                       card->ram.address == 0xA4800000u,
                   "the card's place");
     good &= check(g_space[0][1] == 0x402u && g_space[0][12] == 0x20040000u, "the card's setup");
+    good &= check(g_bridge[1] == 7u && g_inner[0][1] == 7u && g_inner[1][1] == 7u, "the bridges above it");
     good &=
         check(g_got->bytes == sizeof(addon_host) && !strcmp(g_got->name, "malum") &&
                   *g_got->kext_lock == &g_lock && !g_got->scanout_view && !g_got->monitor && !g_got->displays,
@@ -77,7 +82,8 @@ int main() {
     /* Without a card the add-on still starts, and nothing is written. */
     const auto refused = [&](const char *what) {
         g_space[0][1] = 7u;
-        const bool none = !start() && g_got && g_space[0][1] == 7u;
+        g_inner[0][1] = 3u;
+        const bool none = !start() && g_got && g_space[0][1] == 7u && g_inner[0][1] == 3u;
         return check(none, what);
     };
     g_space[0][5] = 0x2900u;

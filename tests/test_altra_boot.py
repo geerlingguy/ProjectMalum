@@ -41,7 +41,7 @@ SFP = data.Sfp(ecam=0x23FF_F000_0000, smmu=0x23FF_E000_0000, root_port="0002:00:
                ports=("0002:03:00.0", "0002:03:00.1"), regs=(0x2000_0021_0000, 0x2000_0020_0000), bells=(0x2000_0010_0000, 0x2000_0000_0000))
 CARD = data.Card(ecam=0x2BFF_F000_0000, smmu=0x2BFF_E000_0000, root_port="0004:00:01.0", root_port_id=0xE101_1DEF, card="0004:03:00.0",
                  card_id=0x7550_1002, bars=((0x2800_0000_0000, 1 << 34), (0, 0), (0x2804_0000_0000, 1 << 28), (0, 0), (0, 0), (0x2000_0000, 1 << 19)),
-                 rom=(0x2008_0000, 1 << 17), ram=(0xA480_0000, 768 << 20))
+                 rom=(0x2008_0000, 1 << 17), ram=(0xA480_0000, 768 << 20), bridges=("0004:01:00.0", "0004:02:00.0"))
 WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
@@ -269,7 +269,7 @@ class Description(unittest.TestCase):
                 machine.graphics_card("0004:02:00.0", *args, new, iomem, devices)
         described = dataclasses.replace(ASTRA, card=CARD)
         self.assertEqual(data.Machine.from_json(described.to_json()), described)
-        for change in ({"bars": CARD.bars[:5]}, {"bars": ((0x1000, 0x2000), *CARD.bars[1:])}, {"ram": (0xA480_0000, 2 << 30)}, {"ram": (0xA480_0000, 0)}):
+        for change in ({"bars": CARD.bars[:5]}, {"bars": ((0x1000, 0x2000), *CARD.bars[1:])}, {"ram": (0xA480_0000, 2 << 30)}, {"ram": (0xA480_0000, 0)}, {"bridges": ("0004:01:00.0",) * 5}):
             with self.subTest(change), self.assertRaises(data.LayoutError):
                 dataclasses.replace(CARD, **change)
 
@@ -652,9 +652,9 @@ class Driver(unittest.TestCase):
     def test_card_place(self) -> None:
         text = (CHIP / "card_altra.hpp").read_text()
         ranges = [value for one in (*CARD.bars, CARD.rom, CARD.ram) for value in one]
-        self.assertEqual(CARD.place(), struct.pack("<22Q", CARD.ecam, CARD.smmu, 1 << 15, CARD.root_port_id, 3 << 20, CARD.card_id, *ranges))
+        self.assertEqual(CARD.place(), struct.pack("<26Q", CARD.ecam, CARD.smmu, 1 << 15, CARD.root_port_id, 3 << 20, CARD.card_id, *ranges, 1 << 20, 2 << 20, 0, 0))
         names = re.sub(r"/\*.*?\*/|uint64_t|addon_range|\s", "", text[text.index("struct Place {") + 14:text.index("static_assert")]).split("}")[0]
-        self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "root_port_id", "function", "id", "bars[6]", "rom", "ram"])
+        self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "root_port_id", "function", "id", "bars[6]", "rom", "ram", "bridges[4]"])
         self.assertIn(f"sizeof(Place) == {len(CARD.place())}u", text)
         for file in (CHIP / "boot/altra_boot_data.py", CHIP / "card_altra.cpp"):
             self.assertIn('"malum-altra-card"', file.read_text())
