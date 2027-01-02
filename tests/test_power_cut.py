@@ -147,12 +147,16 @@ class PartsTest(unittest.TestCase):
 
     def test_a_file_that_a_power_cut_emptied_is_fetched_again(self):
         """ext4 has the name on the drive up to 30 seconds before the contents."""
+        def contents(path):
+            with zipfile.ZipFile(path) as z:  # not its bytes: it also has the time when it was made
+                return {name: z.read(name) for name in z.namelist()}
+
         out = install_linux.fetch_parts(self.args, self.rep)
-        good = out.read_bytes()
+        good, parts = out.read_bytes(), contents(out)
         for name, bad in (("empty", b""), ("half", good[:len(good) // 2]), ("damaged", good.replace(b"k" * 9, b"x" * 9))):
             with self.subTest(name):
                 out.write_bytes(bad)
-                self.assertEqual(install_linux.fetch_parts(self.args, self.rep).read_bytes(), good)
+                self.assertEqual(contents(install_linux.fetch_parts(self.args, self.rep)), parts)
         with mock.patch.object(stream, "boot_parts", side_effect=AssertionError("fetched again")):
             install_linux.fetch_parts(self.args, self.rep)
 
