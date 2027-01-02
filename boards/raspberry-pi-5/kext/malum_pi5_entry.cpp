@@ -99,6 +99,15 @@ static const addon_host kAddonHost = {
     .scanout_target = addon_target,
     .scanout_flip = addon_flip,
     .scanout_release = addon_release,
+    .monitor = nullptr,
+    .display_view = nullptr,
+    .display_monitor = nullptr,
+    .display_target = nullptr,
+    .display_flip = nullptr,
+    .displays = 0,
+    .displays_in_ram = 0,
+    .display_off = nullptr,
+    .card = nullptr, /* the add-on looks behind PCIe1 itself */
 };
 
 static void start_addon() noexcept {

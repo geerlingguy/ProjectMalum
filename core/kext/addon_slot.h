@@ -46,6 +46,33 @@ struct addon_scanout {
     uint64_t swap; /* IOSurface ID of WindowServer's newest swap | swap count << 32; 0: unknown */
 };
 
+/* A monitor's timing */
+struct addon_mode {
+    uint32_t clock; /* kHz */
+    uint16_t hdisplay, hsync_start, hsync_end, htotal;
+    uint16_t vdisplay, vsync_start, vsync_end, vtotal;
+    uint32_t negative; /* sync pulses: 1 horizontal, 2 vertical */
+};
+
+struct addon_range {
+    uint64_t address, bytes; /* 0: none */
+};
+
+/* A PCI Express graphics card that the host found, checked and leaves to the driver. Every address is the same for the
+ * processor and the card. */
+struct addon_card {
+    uint32_t bytes; /* sizeof(struct addon_card) in the host's build; new members go at the end here, too */
+    uint32_t reserved;
+    /* The configuration space of the card's first function; the next ones follow, 4 KiB each. The first one decodes
+     * memory. No function masters the bus before the driver allows it, and none raises a wired interrupt. */
+    uint64_t config;
+    /* As the firmware left them, without I/O. A 64-bit BAR counts for the first of its two numbers. */
+    struct addon_range bars[6];
+    struct addon_range rom; /* its decoding is off */
+    /* Set aside for the card and the driver: cached, and not cleared. The card snoops the caches. */
+    struct addon_range ram;
+};
+
 /* What the host offers, in static storage: the driver keeps the pointer. New members go at the end; read one only if bytes covers it. */
 struct addon_host {
     uint32_t bytes; /* sizeof(struct addon_host) in the host's build */
@@ -60,6 +87,35 @@ struct addon_host {
     int32_t (*scanout_target)(uintptr_t owner, struct addon_scanout *out);
     int (*scanout_flip)(uintptr_t owner, uint32_t index); /* show the last target; 0: refused */
     void (*scanout_release)(uintptr_t owner);
+
+    /* The monitor on the driver's card, for a host without one of its own. While the driver keeps calling scanout_view,
+     * the desktop takes the size of the first detailed timing. edid: the first block (128 bytes), which is copied, or
+     * null for no monitor. A new size needs another identity (bytes 8 to 17), or it counts as the same monitor.
+     * May wait for a mode change. */
+    void (*monitor)(const uint8_t *edid);
+
+    /* The same for each of the host's displays, for a card with several monitors. Display 0 is the one above. Another
+     * exists only while display_monitor() has an EDID for it, or a monitor is on its own port. Both or none (null). */
+    int (*display_view)(uint32_t display,
+                        struct addon_scanout *out); /* 0: nothing, also for a display that isn't there */
+    /* As monitor(), and null says that the display's monitor was unplugged: the display goes away after a few seconds,
+     * number 0 as well, although display_view is still called. modes: for a display without a picture in RAM, all that the
+     * monitor and the card can do, copied; it starts with the first. */
+    void (*display_monitor)(uint32_t display, const uint8_t *edid, const struct addon_mode *modes,
+                            uint32_t count);
+    /* As scanout_target() and scanout_flip(), for each display with a picture in RAM, for a driver whose card draws the desktop
+     * and copies it to monitors on the host's own ports. target also gives `swap`. scanout_release() covers all of them. */
+    int32_t (*display_target)(uint32_t display, uintptr_t owner, struct addon_scanout *out);
+    int (*display_flip)(uint32_t display, uintptr_t owner, uint32_t index);
+    uint32_t displays; /* how many there can be */
+    uint32_t
+        displays_in_ram; /* of them, the first ones, which have a picture in RAM. The others are only for monitors on the
+                               * driver's card, and only it draws them */
+    /* Whether macOS has turned a display off, to save power or for sleep: its monitor on the card gets no signal then. May be null */
+    int (*display_off)(uint32_t display);
+
+    /* The card, for a host that finds it. null: the host has none, or the driver looks for it itself, as on a Pi 5 */
+    const struct addon_card *card;
 };
 
 typedef void (*addon_entry_t)(const struct addon_host *host);
